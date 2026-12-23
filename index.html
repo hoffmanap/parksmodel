@@ -150,6 +150,14 @@ svg.beeswarm{width:100%; height:460px; display:block;}
 .aerial-label-selected{ font-weight:700; background:rgba(181,87,44,0.92)!important; }
 .leaflet-tooltip-top:before{ display:none; }
 #aerialMap .leaflet-control-attribution{ font-size:9px; }
+#fitcards{ max-height:190px; overflow-y:auto; padding-right:2px; }
+.parklist{ min-height:150px; }
+#svcMap .leaflet-control-attribution{ font-size:9px; }
+.svc-isolate-banner{ display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--accent-soft); border:1px solid var(--accent); border-radius:8px; padding:8px 12px; margin-bottom:12px; font-size:0.85rem; }
+.svc-isolate-banner button{ border:1px solid var(--accent); background:#fff; color:var(--accent); border-radius:6px; padding:4px 10px; font-size:0.78rem; cursor:pointer; }
+.svclegend span{ cursor:pointer; border-radius:4px; padding:2px 4px; }
+.svclegend span:hover{ background:var(--accent-soft); }
+.svclegend span[aria-pressed="true"]{ background:var(--accent); color:#fff; }
 #globalTooltip{ position:fixed; z-index:9999; pointer-events:none; background:rgba(28,26,22,0.94); color:#fff; padding:6px 10px; border-radius:5px; font-size:12px; font-family:Inter,sans-serif; line-height:1.4; max-width:260px; box-shadow:0 2px 8px rgba(0,0,0,.25); opacity:0; transition:opacity .12s ease; top:0; left:0; }
 #globalTooltip.show{ opacity:1; }
 .beeswarm circle{ transition: cx 0.6s cubic-bezier(.4,0,.2,1), cy 0.6s cubic-bezier(.4,0,.2,1), fill 0.4s ease; cursor:pointer; }
@@ -201,7 +209,9 @@ const DATA = {"parks": [{"id": "240", "name": "Tierra Vista Park", "cluster": 0,
 
 const CLUSTER_COLOR = {0:'#8a8470', 1:'#b5572c', 2:'#6b8a6f', 3:'#c99a3a'};
 
-let state = { cluster: null, selectedId: null, query: '', tab: 'explorer', svcCluster: 1, shiftGroupBy: 'old' };
+let state = { cluster: null, selectedId: null, query: '', tab: 'explorer', svcCluster: 1, shiftGroupBy: 'old', svcIsolateId: null };
+const AERIAL_BOUNDS = [[31.353636941500994, -106.69921875], [32.026706293336126, -105.99609375]];
+const AERIAL_IMG = 'aerial_mosaic.jpg';
 function escAttr(s){ return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 const _tip = (function(){
   let el;
@@ -454,46 +464,44 @@ function computeClusterAreaStats(cl){
   return { overall, median: median(areas)||0, mean: areas.length? overall/areas.length : 0, nParks: areas.length };
 }
 
+let _svcMap = null;
+function computeParkAreaStats(cl, pid){
+  const sa = DATA.serviceArea[String(cl)];
+  const geoids = Object.keys(sa).filter(g=>sa[g].park_id===pid);
+  const area = geoids.reduce((s,g)=>s+bgAreaSqMi(g),0);
+  const shares = geoids.map(g=>sa[g].share);
+  return { area, nBg: geoids.length, meanShare: shares.length? shares.reduce((a,b)=>a+b,0)/shares.length : 0, geoids };
+}
+
 function renderService(el){
   const cl = state.svcCluster;
   const sa = DATA.serviceArea[String(cl)];
   const geoids = Object.keys(sa);
   const parksInCluster = DATA.parks.filter(p=>p.cluster===cl);
-  const parkPts = {}; parksInCluster.forEach(p=>parkPts[p.id]=p);
-  const W=760,H=560,pad=20;
-  const ext = projectBg(geoids, parksInCluster.map(p=>p.lon), parksInCluster.map(p=>p.lat));
-  const spanLon = Math.max(ext.maxLon-ext.minLon, 0.02), spanLat = Math.max(ext.maxLat-ext.minLat, 0.02);
-  const sx = lon => pad + (lon-ext.minLon)/spanLon * (W-2*pad);
-  const sy = lat => H-pad - (lat-ext.minLat)/spanLat * (H-2*pad);
+  const parkPts = {}; DATA.parks.forEach(p=>parkPts[p.id]=p);
 
   const assigned = new Map();
-  const polys = geoids.map(g=>{
-    const b = DATA.bg[g]; if(!b || !b.shape) return '';
-    const pid = sa[g].park_id;
-    const color = colorForPark(pid, SVC_PALETTE, assigned);
-    const pts = b.shape.map(pt=>`${sx(pt[0]).toFixed(1)},${sy(pt[1]).toFixed(1)}`).join(' ');
-    const areaMi = bgAreaSqMi(g);
-    const tip = escAttr(`<b>Block group ${g}</b><br>Assigned to: ${sa[g].park_name}<br>Modeled share: ${(sa[g].share*100).toFixed(0)}%<br>Area: ${areaMi.toFixed(2)} sq mi`);
-    return `<polygon points="${pts}" fill="${color}" fill-opacity="0.55" stroke="${color}" stroke-opacity="0.9" stroke-width="0.6" data-tip="${tip}"></polygon>`;
-  }).join('');
-  const markers = parksInCluster.map(p=>{
-    const tip = escAttr(`<b>${p.name}</b><br>${fmt(p.devices)} unique visitors<br>${fmt(p.acres,1)} acres`);
-    return `<circle cx="${sx(p.lon).toFixed(1)}" cy="${sy(p.lat).toFixed(1)}" r="3.2" fill="#1c1a16" stroke="#fff" stroke-width="0.8" data-tip="${tip}"/>`;
-  }).join('');
-
   const distinctParks = [...new Set(geoids.map(g=>sa[g].park_id))];
-  const legendItems = distinctParks.slice(0,12).map(pid=>{
-    const color = assigned.get(pid);
-    const name = (parkPts[pid]||{}).name || pid;
-    return `<span><span class="sw" style="background:${color};"></span>${name}</span>`;
-  }).join('');
+  distinctParks.forEach(pid=>colorForPark(pid, SVC_PALETTE, assigned));
+  const distinctSet = new Set(distinctParks);
+  const clusterSet = new Set(parksInCluster.map(p=>p.id));
+
+  const isolate = state.svcIsolateId;
+  const isolatePark = isolate!=null ? parkPts[isolate] : null;
 
   const areaStats = computeClusterAreaStats(cl);
   const allStats = Object.keys(DATA.clusterLabels).sort((a,b)=>Number(a)-Number(b)).map(k=>({k, label:DATA.clusterLabels[k], color:CLUSTER_COLOR[k], ...computeClusterAreaStats(k)}));
+  const isoStats = isolatePark ? computeParkAreaStats(cl, isolate) : null;
+
+  const legendItems = distinctParks.slice(0,16).map(pid=>{
+    const color = assigned.get(pid);
+    const name = (parkPts[pid]||{}).name || pid;
+    return `<span data-park-id="${pid}" aria-pressed="${String(isolate===pid)}"><span class="sw" style="background:${color};"></span>${name}</span>`;
+  }).join('');
 
   el.innerHTML = `
     <h2 class="sectiontitle">Modeled service areas</h2>
-    <p class="sectionsub">For each block group, the park within this cluster predicted to capture the largest Huff share of its trips &mdash; i.e. a Voronoi-like tessellation, but weighted by amenity-driven attractiveness and the cluster's fitted distance decay, not just nearest-park distance. Hover any shaded block group or park marker for details.</p>
+    <p class="sectionsub">For each block group, the park within this cluster predicted to capture the largest Huff share of its trips &mdash; i.e. a Voronoi-like tessellation, but weighted by amenity-driven attractiveness and the cluster's fitted distance decay, not just nearest-park distance. Every analyzed park in this type is marked on the map (faint dots mark parks of other types, for context); click a colored marker or a legend name to isolate one park's territory and stats.</p>
     <div class="chips" style="margin-bottom:14px;">
       ${Object.entries(DATA.clusterLabels).map(([k,label])=>`<button class="chip" data-svc="${k}" aria-pressed="${String(Number(k)===cl)}">${label}</button>`).join('')}
     </div>
@@ -502,10 +510,11 @@ function renderService(el){
       <div class="stattile"><div class="n">${areaStats.median.toFixed(2)}</div><div class="l">Median service area per park (sq mi)</div></div>
       <div class="stattile"><div class="n">${areaStats.mean.toFixed(2)}</div><div class="l">Mean service area per park (sq mi)</div></div>
     </div>
+    ${isolatePark? `<div class="svc-isolate-banner"><span><b>Isolated: ${isolatePark.name}</b> &mdash; ${isoStats.nBg} block group${isoStats.nBg===1?'':'s'}, ${isoStats.area.toFixed(2)} sq mi, avg modeled share ${(isoStats.meanShare*100).toFixed(1)}%</span><button id="svcClearIsolate">Clear</button></div>` : ''}
     <div class="card">
-      <svg class="svcmap" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${polys}${markers}</svg>
-      <div class="svclegend">${legendItems}${distinctParks.length>12? ` +${distinctParks.length-12} more`:''}</div>
-      <p class="note">${distinctParks.length} distinct park${distinctParks.length===1?'':'s'} dominate the 598 block groups' modeled trips in the <b>${DATA.clusterLabels[cl]}</b> cluster. ${cl==='1'||cl===1? 'Regional/destination parks are so attractiveness-dominant and distance-insensitive that just a handful end up as the modeled default for most of the county &mdash; a sign this cluster behaves like true discretionary-destination travel, not neighborhood convenience.':''}</p>
+      <div id="svcMap" style="width:100%; height:520px; border-radius:8px;"></div>
+      <div class="svclegend" id="svcLegend">${legendItems}${distinctParks.length>16? ` +${distinctParks.length-16} more`:''}</div>
+      <p class="note">${distinctParks.length} of ${parksInCluster.length} park${parksInCluster.length===1?'':'s'} in the <b>${DATA.clusterLabels[cl]}</b> cluster win at least one block group's modeled trips (${parksInCluster.length-distinctParks.length} never do, usually out-competed by a bigger or closer park of the same type). ${cl==='1'||cl===1? 'Regional/destination parks are so attractiveness-dominant and distance-insensitive that just a handful end up as the modeled default for most of the county &mdash; a sign this cluster behaves like true discretionary-destination travel, not neighborhood convenience.':''}</p>
     </div>
     <div class="card" style="margin-top:16px; overflow-x:auto;">
       <h3>Service area by park type, all clusters</h3>
@@ -517,9 +526,51 @@ function renderService(el){
     </div>
   `;
   el.querySelectorAll('[data-svc]').forEach(btn=>{
-    btn.onclick = ()=>{ state.svcCluster = Number(btn.dataset.svc); render(); };
+    btn.onclick = ()=>{ state.svcCluster = Number(btn.dataset.svc); state.svcIsolateId = null; render(); };
   });
-  wireTooltips(el);
+  el.querySelectorAll('#svcLegend [data-park-id]').forEach(span=>{
+    span.onclick = ()=>{ const pid = span.dataset.parkId; state.svcIsolateId = (state.svcIsolateId===pid)? null : pid; render(); };
+  });
+  const clearBtn = document.getElementById('svcClearIsolate');
+  if(clearBtn) clearBtn.onclick = ()=>{ state.svcIsolateId = null; render(); };
+
+  const mapEl = document.getElementById('svcMap');
+  if(mapEl && typeof L!=='undefined'){
+    if(_svcMap){ _svcMap.remove(); _svcMap = null; }
+    _svcMap = L.map('svcMap', {maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6});
+    L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution:'Esri, Maxar, Earthstar Geographics'}).addTo(_svcMap);
+    geoids.forEach(g=>{
+      const b = DATA.bg[g]; if(!b || !b.shape) return;
+      const pid = sa[g].park_id;
+      const isActiveIso = isolate==null || pid===isolate;
+      const color = assigned.get(pid) || '#888';
+      const latlngs = b.shape.map(pt=>[pt[1], pt[0]]);
+      L.polygon(latlngs, {
+        color: isActiveIso? color : '#999', weight: isActiveIso? 0.8 : 0.5,
+        fillColor: isActiveIso? color : '#999',
+        fillOpacity: isActiveIso? 0.55 : 0.1, opacity: isActiveIso? 0.9 : 0.25
+      }).addTo(_svcMap).bindTooltip(`<b>Block group ${g}</b><br>Assigned to: ${sa[g].park_name}<br>Modeled share: ${(sa[g].share*100).toFixed(0)}%<br>Area: ${bgAreaSqMi(g).toFixed(2)} sq mi`, {sticky:true, className:'catch-tip'});
+    });
+    DATA.parks.forEach(p=>{
+      const inCluster = clusterSet.has(p.id);
+      const hasTerritory = distinctSet.has(p.id);
+      let radius, fill, weight, opacity;
+      if(hasTerritory){ radius=7; fill=assigned.get(p.id); weight=1.5; opacity=1; }
+      else if(inCluster){ radius=5; fill='#fff'; weight=1.5; opacity=0.9; }
+      else { radius=2.5; fill='#888'; weight=0; opacity=0.45; }
+      const marker = L.circleMarker([p.lat,p.lon], {
+        radius, weight, color: inCluster? (hasTerritory? assigned.get(p.id):'#1c1a16') : '#555',
+        fillColor: fill, fillOpacity: opacity
+      }).addTo(_svcMap);
+      const tipLines = [`<b>${p.name}</b>`, DATA.clusterLabels[p.cluster], `${fmt(p.devices)} unique visitors`];
+      if(inCluster) tipLines.push(hasTerritory? 'Wins territory in this cluster' : 'No block group picks this park as top choice');
+      marker.bindTooltip(tipLines.join('<br>'), {sticky:true, className:'catch-tip'});
+      if(inCluster){
+        marker.on('click', ()=>{ state.svcIsolateId = (state.svcIsolateId===p.id)? null : p.id; render(); });
+      }
+    });
+    _svcMap.fitBounds(AERIAL_BOUNDS, {padding:[10,10]});
+  }
 }
 
 // ---------- Demographic drivers ----------
@@ -534,7 +585,8 @@ function renderDemo(el){
       const pct = Math.min(48, Math.abs(v)/maxAbs*48);
       const pos = v>=0;
       const color = CLUSTER_COLOR[cl];
-      return `<div class="driverbar">
+      const tip = `<b>${keyLabels[k]}</b> &rarr; ${dd.cluster_names[cl]}<br>Standardized coefficient: ${v>=0?'+':''}${v.toFixed(3)}<br>${pos? 'Block groups higher on this trait send a larger share of their trips to this park type.' : 'Block groups higher on this trait send a smaller share of their trips to this park type.'}<br>0 = no relationship; units are standard deviations, comparable across rows.`;
+      return `<div class="driverbar" data-tip="${tip.replace(/"/g,'&quot;')}">
         <span class="k">${keyLabels[k]}</span>
         <span class="track"><span class="zero"></span><span class="fill" style="background:${color}; ${pos?`left:50%;width:${pct}%;`:`right:50%;width:${pct}%;`}"></span></span>
         <span class="vv">${v>=0?'+':''}${v.toFixed(3)}</span>
@@ -550,8 +602,9 @@ function renderDemo(el){
     <h2 class="sectiontitle">What demographics predict visiting each park type?</h2>
     <p class="sectionsub">For each block group, its share of total observed park trips going to each cluster, regressed on income, age structure, household size and presence of children (2024 ACS). Positive = that demographic trait is associated with sending a larger share of trips to that park type.</p>
     <div class="cardgrid">${cards}</div>
-    <p class="sectionsub" style="margin-top:14px;">Fits are modest (R&sup2; 0.02&ndash;0.09) &mdash; demographics alone explain only a slice of which park type a block group favors; geography/supply (what's nearby) still dominates. The clearest signal: higher-income, smaller-household block groups lean toward basic neighborhood parks, while lower-income areas send relatively more trips to regional/destination parks &mdash; plausibly because they have fewer competing amenities nearby, not because of higher intrinsic demand for big facilities.</p>
+    <p class="sectionsub" style="margin-top:14px;">Hover any bar for what it means in plain language. Fits are modest (R&sup2; 0.02&ndash;0.09) &mdash; demographics alone explain only a slice of which park type a block group favors; geography/supply (what's nearby) still dominates. The clearest signal: higher-income, smaller-household block groups lean toward basic neighborhood parks, while lower-income areas send relatively more trips to regional/destination parks &mdash; plausibly because they have fewer competing amenities nearby, not because of higher intrinsic demand for big facilities.</p>
   `;
+  wireTooltips(el);
 }
 
 // ---------- Model validity ----------
@@ -687,7 +740,7 @@ function renderShift(el){
         c.setAttribute('stroke-width', 0.5);
         c.setAttribute('cx', p.cx.toFixed(1));
         c.setAttribute('cy', p.cy.toFixed(1));
-        c.setAttribute('data-tip', escAttr(`<b>${d.name}</b><br>Administrative type: ${d.old_type}<br>Behavioral cluster: ${d.new_cluster_name}<br>${d.devices.toLocaleString()} unique visitors`));
+        c.setAttribute('data-tip', `<b>${d.name}</b><br>Administrative type: ${d.old_type}<br>Behavioral cluster: ${d.new_cluster_name}<br>${d.devices.toLocaleString()} unique visitors`);
         g.appendChild(c);
       }
       c.setAttribute('cx', p.cx.toFixed(1));
@@ -742,18 +795,20 @@ function renderPocket(el){
   const pp = DATA.pocketParks;
   const reg = DATA.pocketRegression;
   const maxAbs = Math.max(...Object.values(reg.results.draw_distance).flatMap(r=>Object.values(r.coefs).filter((_,i)=>i<6).map(c=>Math.abs(c.coef))));
-  function bars(result){
+  function bars(result, typeName){
     return reg.demo_keys.map(k=>{
       const c = result.coefs[k]; const pct = Math.min(48, Math.abs(c.coef)/maxAbs*48); const pos = c.coef>=0;
       const sig = c.p<0.01?'***':(c.p<0.05?'**':(c.p<0.1?'*':''));
-      return `<div class="driverbar"><span class="k">${reg.key_labels[k]}</span>
+      const sigText = c.p<0.01? 'highly significant (p<0.01)' : (c.p<0.05? 'significant (p<0.05)' : (c.p<0.1? 'weakly significant (p<0.1)' : 'not statistically distinguishable from zero'));
+      const tip = `<b>${reg.key_labels[k]}</b> &rarr; ${typeName} Parks draw distance<br>Standardized coefficient: ${c.coef>=0?'+':''}${c.coef.toFixed(2)} (${sigText})<br>${pos? 'Neighborhoods higher on this trait travel farther to reach this park type.' : 'Neighborhoods higher on this trait travel a shorter distance to reach this park type.'}`;
+      return `<div class="driverbar" data-tip="${tip.replace(/"/g,'&quot;')}"><span class="k">${reg.key_labels[k]}</span>
         <span class="track"><span class="zero"></span><span class="fill" style="background:${pos?'#b5572c':'#6b8a6f'}; ${pos?`left:50%;width:${pct}%;`:`right:50%;width:${pct}%;`}"></span></span>
         <span class="vv">${c.coef>=0?'+':''}${c.coef.toFixed(2)}${sig}</span></div>`;
     }).join('');
   }
   const distCards = ['Community','Pocket'].map(t=>{
     const r = reg.results.draw_distance[t];
-    return `<div class="card"><h3>${t} Parks</h3>${bars(r)}<p class="note">R&sup2;=${r.r2.toFixed(3)} (adj. ${r.adj_r2.toFixed(3)}), n=${r.n} parks. ***p&lt;0.01 **p&lt;0.05 *p&lt;0.1</p></div>`;
+    return `<div class="card"><h3>${t} Parks</h3>${bars(r,t)}<p class="note">Hover a bar for what it means. R&sup2;=${r.r2.toFixed(3)} (adj. ${r.adj_r2.toFixed(3)}), n=${r.n} parks. ***p&lt;0.01 **p&lt;0.05 *p&lt;0.1</p></div>`;
   }).join('');
   const k2 = pp.kmeans.two_feature.sizes, k3 = pp.kmeans.three_feature.sizes;
   el.innerHTML = `
@@ -792,6 +847,7 @@ function renderPocket(el){
       <p class="sectionsub" style="margin-bottom:0;">Pocket Parks show a strong, significant one: higher-income, younger home neighborhoods travel <b>farther</b> for a pocket park (discretionary, car-enabled use); poorer, older, less car-owning neighborhoods are confined to whichever pocket park is nearest (captive, hyperlocal use). This is the real source of the "demographics matter more once you add pocket parks" pattern &mdash; it's genuinely there, driven by the Pocket Parks half of the pool, not an artifact of combining mismatched data.</p>
     </div>
   `;
+  wireTooltips(el);
 }
 
 let _aerialMap = null;
@@ -806,11 +862,9 @@ function renderAerialMap(park){
   const mapEl = document.getElementById('aerialMap');
   if(!mapEl || typeof L==='undefined') return;
   if(_aerialMap){ _aerialMap.remove(); _aerialMap = null; }
-  _aerialMap = L.map('aerialMap', {scrollWheelZoom:false});
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-    attribution: 'Esri, Maxar, Earthstar Geographics',
-    maxZoom: 19
-  }).addTo(_aerialMap);
+  _aerialMap = L.map('aerialMap', {scrollWheelZoom:false, maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6});
+  L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution: 'Esri, Maxar, Earthstar Geographics'}).addTo(_aerialMap);
+  _aerialMap.setMaxZoom(18);
   const bounds = [[park.lat, park.lon]];
   (park.catchment||[]).forEach(c=>{
     const b = DATA.bg[c.g];
