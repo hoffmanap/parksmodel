@@ -219,6 +219,7 @@ const CLUSTER_COLOR = {0:'#8a8470', 1:'#b5572c', 2:'#6b8a6f', 3:'#c99a3a'};
 
 let state = { cluster: null, selectedId: null, query: '', tab: 'explorer', svcCluster: 3, shiftGroupBy: 'old', svcIsolateId: null };
 const AERIAL_BOUNDS = [[31.353636941500994, -106.69921875], [32.026706293336126, -105.99609375]];
+const AERIAL_CENTER = [(31.353636941500994+32.026706293336126)/2, (-106.69921875+-105.99609375)/2];
 const AERIAL_IMG = 'aerial_mosaic.jpg';
 function escAttr(s){ return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 const _tip = (function(){
@@ -601,14 +602,22 @@ function renderService(el){
         marker.on('click', ()=>{ state.svcIsolateId = (state.svcIsolateId===p.id)? null : p.id; render(); });
       }
     });
+    const coverFit = ()=>{
+      const size = _svcMap.getSize();
+      const ne0 = _svcMap.project(AERIAL_BOUNDS[1], 0), sw0 = _svcMap.project(AERIAL_BOUNDS[0], 0);
+      const boundsW = Math.abs(ne0.x - sw0.x), boundsH = Math.abs(sw0.y - ne0.y);
+      const zoomX = Math.log2(size.x / boundsW), zoomY = Math.log2(size.y / boundsH);
+      const z = Math.max(zoomX, zoomY);
+      _svcMap.setView(AERIAL_CENTER, z, {animate:false});
+    };
     _svcMap.invalidateSize();
     if(prevSvcView){ _svcMap.setView(prevSvcView.center, prevSvcView.zoom, {animate:false}); }
-    else { _svcMap.fitBounds(AERIAL_BOUNDS, {padding:[0,0]}); }
+    else { coverFit(); }
     setTimeout(()=>{
       if(!_svcMap) return;
       _svcMap.invalidateSize();
       if(prevSvcView) _svcMap.setView(prevSvcView.center, prevSvcView.zoom, {animate:false});
-      else _svcMap.fitBounds(AERIAL_BOUNDS, {padding:[0,0]});
+      else coverFit();
     }, 60);
   }
 }
