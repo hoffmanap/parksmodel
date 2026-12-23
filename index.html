@@ -171,6 +171,11 @@ svg.beeswarm{width:100%; height:460px; display:block;}
 .leaflet-tooltip.catch-tip:before{ display:none; }
 .leaflet-container img{ -webkit-user-drag:none; -khtml-user-drag:none; -moz-user-drag:none; -o-user-drag:none; user-drag:none; -webkit-user-select:none; user-select:none; }
 .clustermeth-table td, .clustermeth-table th{ padding:4px 8px; font-size:0.8rem; }
+.svc-fullscreen-btn{ position:absolute; top:10px; right:10px; z-index:1000; width:34px; height:34px; border-radius:6px; border:1px solid rgba(0,0,0,0.15); background:#fff; color:#1c1a16; font-size:17px; line-height:1; cursor:pointer; box-shadow:0 1px 4px rgba(0,0,0,.25); }
+.svc-fullscreen-btn:hover{ background:var(--accent-soft); }
+#svcMapWrap:fullscreen{ background:#000; display:flex; align-items:center; padding:0; }
+#svcMapWrap:fullscreen #svcMap{ width:100% !important; height:100vh !important; border-radius:0 !important; }
+#svcMapWrap:fullscreen .svc-fullscreen-btn{ top:16px; right:16px; }
 </style>
 </head>
 <body>
@@ -515,7 +520,10 @@ function renderService(el){
     </div>
     ${isolatePark? `<div class="svc-isolate-banner"><span><b>Isolated: ${isolatePark.name}</b> &mdash; ${isoStats.nBg} block group${isoStats.nBg===1?'':'s'}, ${isoStats.area.toFixed(2)} sq mi, avg modeled share ${(isoStats.meanShare*100).toFixed(1)}%</span><button id="svcClearIsolate">Clear</button></div>` : ''}
     <div class="card">
-      <div id="svcMap" style="width:100%; aspect-ratio:8/9; border-radius:8px;"></div>
+      <div id="svcMapWrap" style="position:relative; width:100%;">
+        <div id="svcMap" style="width:100%; height:640px; border-radius:8px;"></div>
+        <button id="svcFullscreenBtn" class="svc-fullscreen-btn" title="Toggle fullscreen" type="button">&#x26F6;</button>
+      </div>
       <div class="svclegend" id="svcLegend">${legendItems}${distinctParks.length>16? ` +${distinctParks.length-16} more`:''}</div>
       <p class="note">${distinctParks.length} of ${parksInCluster.length} park${parksInCluster.length===1?'':'s'} in the <b>${DATA.clusterLabels[cl]}</b> cluster win at least one block group's modeled trips (${parksInCluster.length-distinctParks.length} never do, usually out-competed by a bigger or closer park of the same type). ${cl==='1'||cl===1? 'Regional/destination parks are so attractiveness-dominant and distance-insensitive that just a handful end up as the modeled default for most of the county &mdash; a sign this cluster behaves like true discretionary-destination travel, not neighborhood convenience.':''}</p>
     </div>
@@ -538,6 +546,20 @@ function renderService(el){
   if(clearBtn) clearBtn.onclick = ()=>{ state.svcIsolateId = null; render(); };
 
   const mapEl = document.getElementById('svcMap');
+  const svcWrap = document.getElementById('svcMapWrap');
+  const svcFsBtn = document.getElementById('svcFullscreenBtn');
+  if(svcFsBtn && svcWrap){
+    svcFsBtn.onclick = ()=>{
+      if(!document.fullscreenElement){ svcWrap.requestFullscreen && svcWrap.requestFullscreen(); }
+      else { document.exitFullscreen && document.exitFullscreen(); }
+    };
+    if(!window.__svcFsListenerAdded){
+      window.__svcFsListenerAdded = true;
+      document.addEventListener('fullscreenchange', ()=>{
+        if(_svcMap) setTimeout(()=>_svcMap.invalidateSize(), 50);
+      });
+    }
+  }
   if(mapEl && typeof L!=='undefined'){
     const prevSvcView = _svcMap ? {center: _svcMap.getCenter(), zoom: _svcMap.getZoom()} : null;
     if(_svcMap){ _svcMap.remove(); _svcMap = null; }
