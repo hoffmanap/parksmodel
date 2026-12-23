@@ -169,6 +169,8 @@ svg.beeswarm{width:100%; height:460px; display:block;}
 .togglebar .chip[aria-pressed="true"]{ background:var(--accent); color:#fff; border-color:var(--accent); }
 .leaflet-tooltip.catch-tip{ background:rgba(28,26,22,0.94); color:#fff; border:none; font-family:Inter,sans-serif; font-size:11px; padding:4px 8px; box-shadow:0 1px 4px rgba(0,0,0,.3); }
 .leaflet-tooltip.catch-tip:before{ display:none; }
+.leaflet-container img{ -webkit-user-drag:none; -khtml-user-drag:none; -moz-user-drag:none; -o-user-drag:none; user-drag:none; -webkit-user-select:none; user-select:none; }
+.clustermeth-table td, .clustermeth-table th{ padding:4px 8px; font-size:0.8rem; }
 </style>
 </head>
 <body>
@@ -539,18 +541,24 @@ function renderService(el){
   if(mapEl && typeof L!=='undefined'){
     if(_svcMap){ _svcMap.remove(); _svcMap = null; }
     _svcMap = L.map('svcMap', {maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6, zoomSnap:0.1, zoomDelta:0.5});
-    L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution:'Esri, Maxar, Earthstar Geographics'}).addTo(_svcMap);
+    const svcAerialLayer = L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution:'Esri, Maxar, Earthstar Geographics'}).addTo(_svcMap);
+    const disableImgDrag = img=>{ if(!img) return; img.draggable=false; img.ondragstart=()=>false; };
+    disableImgDrag(svcAerialLayer.getElement && svcAerialLayer.getElement());
+    svcAerialLayer.on('load', ()=> disableImgDrag(svcAerialLayer.getElement && svcAerialLayer.getElement()));
+    let svcOpenTip = null;
     geoids.forEach(g=>{
       const b = DATA.bg[g]; if(!b || !b.shape) return;
       const pid = sa[g].park_id;
       const isActiveIso = isolate==null || pid===isolate;
       const color = assigned.get(pid) || '#888';
       const latlngs = b.shape.map(pt=>[pt[1], pt[0]]);
-      L.polygon(latlngs, {
+      const poly = L.polygon(latlngs, {
         color: isActiveIso? color : '#999', weight: isActiveIso? 0.8 : 0.5,
         fillColor: isActiveIso? color : '#999',
         fillOpacity: isActiveIso? 0.55 : 0.1, opacity: isActiveIso? 0.9 : 0.25
       }).addTo(_svcMap).bindTooltip(`<b>Block group ${g}</b><br>Assigned to: ${sa[g].park_name}<br>Modeled share: ${(sa[g].share*100).toFixed(0)}%<br>Area: ${bgAreaSqMi(g).toFixed(2)} sq mi`, {sticky:true, className:'catch-tip'});
+      poly.on('mouseover', ()=>{ if(svcOpenTip && svcOpenTip!==poly) svcOpenTip.closeTooltip(); svcOpenTip = poly; });
+      poly.on('click', ()=>{ state.svcIsolateId = (state.svcIsolateId===pid)? null : pid; render(); });
     });
     DATA.parks.forEach(p=>{
       const inCluster = clusterSet.has(p.id);
@@ -651,6 +659,8 @@ function renderFit(el){
 // ---------- Old vs. new classification (beeswarm) ----------
 function renderShift(el){
   const data = DATA.beeswarm;
+  const parkLookup = {}; DATA.parks.forEach(p=>parkLookup[p.id]=p);
+  const median = arr=>{ const s=arr.slice().sort((a,b)=>a-b); return s.length? s[Math.floor(s.length/2)] : 0; };
   const W=860, H=520, padL=60, padR=20, padT=20, padB=92;
   const oldOrder = ['Regional','Community','Neighborhood','Pocket','Linear','Nature/Trail','School Property','Other','Unclassified'];
   const SHIFT_PALETTE = ['#b5572c','#6b8a6f','#3d6b8a','#c9a13b','#8a5a9e','#4a8a7a','#a84a6b','#7a7a4a','#5a5a7a'];
@@ -748,7 +758,12 @@ function renderShift(el){
         c.setAttribute('stroke-width', 0.5);
         c.setAttribute('cx', p.cx.toFixed(1));
         c.setAttribute('cy', p.cy.toFixed(1));
-        c.setAttribute('data-tip', `<b>${d.name}</b><br>Administrative type: ${d.old_type}<br>Behavioral cluster: ${d.new_cluster_name}<br>${d.devices.toLocaleString()} unique visitors`);
+        const parkRec = parkLookup[d.park_id];
+        const clusterMates = DATA.parks.filter(p=>p.cluster===d.new_cluster);
+        const medAcres = median(clusterMates.map(p=>p.acres));
+        const medDev = median(clusterMates.map(p=>p.devices));
+        const acresTxt = parkRec? `${parkRec.acres.toFixed(1)} acres (cluster median ${medAcres.toFixed(1)})` : '';
+        c.setAttribute('data-tip', `<b>${d.name}</b><br>Administrative type: ${d.old_type}<br>Behavioral cluster: ${d.new_cluster_name}<br>${acresTxt}<br>${d.devices.toLocaleString()} unique visitors (cluster median ${fmt(medDev)})`);
         g.appendChild(c);
       }
       c.setAttribute('cx', p.cx.toFixed(1));
@@ -783,6 +798,7 @@ function renderShift(el){
       <p class="sectionsub" style="margin-bottom:8px;">Of the 28 parks labeled "Community," 12 (43%) behave like Regional/Destination parks (wide catchment, strong distance/amenity trade-off), while 15 behave like ordinary Community/Multi-use parks.</p>
       <p class="sectionsub" style="margin-bottom:0;">Of 120 "Neighborhood"-labeled parks, 53 (44%) actually draw visitation patterns closer to Community/Multi-use parks &mdash; wider catchments and higher visitor counts than the acreage label would suggest. This is the core evidence for your hypothesis: acreage doesn't track how a park actually functions for residents.</p>
     </div>
+    ${clusterMethodologyCard()}
   `;
   applyLayout(state.shiftGroupBy);
   el.querySelectorAll('[data-groupby]').forEach(btn=>{
@@ -799,6 +815,30 @@ function renderShift(el){
 }
 
 // ---------- Pocket Parks batch (added 2026-12-18) ----------
+function clusterMethodologyCard(){
+  const byc = {};
+  DATA.parks.forEach(p=>{ (byc[p.cluster]=byc[p.cluster]||[]).push(p); });
+  const rows = Object.keys(DATA.clusterLabels).sort((a,b)=>Number(a)-Number(b)).map(k=>{
+    const ps = (byc[k]||[]).slice();
+    const n = ps.length;
+    const acres = ps.map(p=>p.acres).sort((a,b)=>a-b);
+    const dev = ps.map(p=>p.devices).sort((a,b)=>a-b);
+    const med = arr=> arr.length? arr[Math.floor(arr.length/2)] : 0;
+    return `<tr><td><span class="sw" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${CLUSTER_COLOR[k]};margin-right:6px;vertical-align:-1px;"></span>${DATA.clusterLabels[k]}</td><td>${n}</td><td>${med(acres).toFixed(1)}</td><td>${fmt(med(dev))}</td></tr>`;
+  }).join('');
+  return `
+    <div class="card" style="margin-top:16px;">
+      <h3>How the behavioral clusters were built</h3>
+      <p class="sectionsub" style="margin-bottom:8px;">Every one of the city's 335 analyzed parks was reclassified with <b>k-means clustering (k=4)</b> on two standardized features computed from the cell-device visitation data, independent of the park's official administrative type: <b>acreage</b> and <b>citywide unique-visitor volume</b>. The idea: a park's physical size and how much total traffic it actually draws say more about how people use it &mdash; a quick stop vs. a destination trip &mdash; than the label on its parks-department record does.</p>
+      <table class="topbg clustermeth-table">
+        <tr><th>Cluster</th><th>Parks</th><th>Median acres</th><th>Median unique visitors</th></tr>
+        ${rows}
+      </table>
+      <p class="sectionsub" style="margin:8px 0 0;">Reading the table: <b>Regional/Destination</b> parks are large and heavily visited &mdash; big draws people travel for. <b>Community/Multi-use</b> parks are mid-sized with solid, steady traffic &mdash; the workhorse neighborhood parks. <b>Neighborhood/Basic</b> parks are small, with visitation that's mostly local and modest. <b>Small/Passive pocket</b> parks are similarly small but even quieter &mdash; low-traffic green space rather than an activity draw. Hover any dot above to see exactly where that individual park falls versus its cluster's median &mdash; that's what justifies its particular assignment.</p>
+    </div>
+  `;
+}
+
 function renderPocket(el){
   const pp = DATA.pocketParks;
   const reg = DATA.pocketRegression;
