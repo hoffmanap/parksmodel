@@ -150,6 +150,16 @@ svg.beeswarm{width:100%; height:460px; display:block;}
 .aerial-label-selected{ font-weight:700; background:rgba(181,87,44,0.92)!important; }
 .leaflet-tooltip-top:before{ display:none; }
 #aerialMap .leaflet-control-attribution{ font-size:9px; }
+#globalTooltip{ position:fixed; z-index:9999; pointer-events:none; background:rgba(28,26,22,0.94); color:#fff; padding:6px 10px; border-radius:5px; font-size:12px; font-family:Inter,sans-serif; line-height:1.4; max-width:260px; box-shadow:0 2px 8px rgba(0,0,0,.25); opacity:0; transition:opacity .12s ease; top:0; left:0; }
+#globalTooltip.show{ opacity:1; }
+.beeswarm circle{ transition: cx 0.6s cubic-bezier(.4,0,.2,1), cy 0.6s cubic-bezier(.4,0,.2,1), fill 0.4s ease; cursor:pointer; }
+.svcmap polygon{ cursor:pointer; transition: fill-opacity 0.15s ease; }
+.svcmap polygon:hover{ fill-opacity:0.85 !important; stroke-width:1.4 !important; }
+.svcmap circle{ cursor:pointer; }
+.togglebar{ display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; align-items:center; }
+.togglebar .chip[aria-pressed="true"]{ background:var(--accent); color:#fff; border-color:var(--accent); }
+.leaflet-tooltip.catch-tip{ background:rgba(28,26,22,0.94); color:#fff; border:none; font-family:Inter,sans-serif; font-size:11px; padding:4px 8px; box-shadow:0 1px 4px rgba(0,0,0,.3); }
+.leaflet-tooltip.catch-tip:before{ display:none; }
 </style>
 </head>
 <body>
@@ -191,7 +201,56 @@ const DATA = {"parks": [{"id": "240", "name": "Tierra Vista Park", "cluster": 0,
 
 const CLUSTER_COLOR = {0:'#8a8470', 1:'#b5572c', 2:'#6b8a6f', 3:'#c99a3a'};
 
-let state = { cluster: null, selectedId: null, query: '', tab: 'explorer', svcCluster: 1 };
+let state = { cluster: null, selectedId: null, query: '', tab: 'explorer', svcCluster: 1, shiftGroupBy: 'old' };
+function escAttr(s){ return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+const _tip = (function(){
+  let el;
+  function ensure(){ if(!el){ el=document.createElement('div'); el.id='globalTooltip'; document.body.appendChild(el);} return el; }
+  function place(x,y){
+    const t = ensure();
+    const pad=14; let left=x+pad, top=y+pad;
+    const r=t.getBoundingClientRect();
+    if(r.width && left+r.width>window.innerWidth-8) left = x-r.width-pad;
+    if(r.height && top+r.height>window.innerHeight-8) top = y-r.height-pad;
+    t.style.transform = `translate(${left}px, ${top}px)`;
+  }
+  function show(html,x,y){ const t=ensure(); t.innerHTML=html; t.classList.add('show'); place(x,y); }
+  function move(x,y){ place(x,y); }
+  function hide(){ if(el) el.classList.remove('show'); }
+  return {show, move, hide};
+})();
+function wireTooltips(root){
+  root.querySelectorAll('[data-tip]').forEach(node=>{
+    if(node.dataset.tipWired) return;
+    node.dataset.tipWired = '1';
+    node.addEventListener('mouseenter', e=>{ _tip.show(node.getAttribute('data-tip'), e.clientX, e.clientY); });
+    node.addEventListener('mousemove', e=>{ _tip.move(e.clientX, e.clientY); });
+    node.addEventListener('mouseleave', ()=>{ _tip.hide(); });
+  });
+}
+function median(arr){
+  const s = arr.slice().sort((a,b)=>a-b); const n=s.length;
+  if(!n) return null;
+  const mid = Math.floor(n/2);
+  return n%2 ? s[mid] : (s[mid-1]+s[mid])/2;
+}
+function milesPerDegAt(lat){ return {latMi:69.0, lonMi:69.0*Math.cos(lat*Math.PI/180)}; }
+function polygonAreaSqMi(shape, refLat){
+  const {latMi, lonMi} = milesPerDegAt(refLat);
+  let area = 0;
+  for(let i=0;i<shape.length;i++){
+    const a = shape[i], b = shape[(i+1)%shape.length];
+    const x1=a[0]*lonMi, y1=a[1]*latMi, x2=b[0]*lonMi, y2=b[1]*latMi;
+    area += x1*y2 - x2*y1;
+  }
+  return Math.abs(area)/2;
+}
+function bgAreaSqMi(geoid){
+  const b = DATA.bg[geoid];
+  if(!b || !b.shape) return 0;
+  if(b._areaSqMi==null) b._areaSqMi = polygonAreaSqMi(b.shape, b.lat);
+  return b._areaSqMi;
+}
 
 const TABS = [
   {id:'explorer', label:'Park explorer'},
@@ -382,6 +441,19 @@ function colorForPark(pid, palette, assigned){
 
 const SVC_PALETTE = ['#b5572c','#3f7a52','#3c6e91','#b98b1e','#8a5fa6','#c9636f','#6b8a6f','#c99a3a','#5c6bc0','#a5422b','#4a8a8c','#9c6b3f','#7a7a3f','#b5726f','#4f7a9c'];
 
+function computeClusterAreaStats(cl){
+  const sa = DATA.serviceArea[String(cl)];
+  const geoids = Object.keys(sa);
+  const areaByPark = {};
+  geoids.forEach(g=>{
+    const pid = sa[g].park_id;
+    areaByPark[pid] = (areaByPark[pid]||0) + bgAreaSqMi(g);
+  });
+  const areas = Object.values(areaByPark);
+  const overall = areas.reduce((a,b)=>a+b,0);
+  return { overall, median: median(areas)||0, mean: areas.length? overall/areas.length : 0, nParks: areas.length };
+}
+
 function renderService(el){
   const cl = state.svcCluster;
   const sa = DATA.serviceArea[String(cl)];
@@ -400,9 +472,14 @@ function renderService(el){
     const pid = sa[g].park_id;
     const color = colorForPark(pid, SVC_PALETTE, assigned);
     const pts = b.shape.map(pt=>`${sx(pt[0]).toFixed(1)},${sy(pt[1]).toFixed(1)}`).join(' ');
-    return `<polygon points="${pts}" fill="${color}" fill-opacity="0.55" stroke="${color}" stroke-opacity="0.9" stroke-width="0.6"><title>${g} → ${sa[g].park_name} (${(sa[g].share*100).toFixed(0)}% modeled share)</title></polygon>`;
+    const areaMi = bgAreaSqMi(g);
+    const tip = escAttr(`<b>Block group ${g}</b><br>Assigned to: ${sa[g].park_name}<br>Modeled share: ${(sa[g].share*100).toFixed(0)}%<br>Area: ${areaMi.toFixed(2)} sq mi`);
+    return `<polygon points="${pts}" fill="${color}" fill-opacity="0.55" stroke="${color}" stroke-opacity="0.9" stroke-width="0.6" data-tip="${tip}"></polygon>`;
   }).join('');
-  const markers = parksInCluster.map(p=>`<circle cx="${sx(p.lon).toFixed(1)}" cy="${sy(p.lat).toFixed(1)}" r="3.2" fill="#1c1a16" stroke="#fff" stroke-width="0.8"/>`).join('');
+  const markers = parksInCluster.map(p=>{
+    const tip = escAttr(`<b>${p.name}</b><br>${fmt(p.devices)} unique visitors<br>${fmt(p.acres,1)} acres`);
+    return `<circle cx="${sx(p.lon).toFixed(1)}" cy="${sy(p.lat).toFixed(1)}" r="3.2" fill="#1c1a16" stroke="#fff" stroke-width="0.8" data-tip="${tip}"/>`;
+  }).join('');
 
   const distinctParks = [...new Set(geoids.map(g=>sa[g].park_id))];
   const legendItems = distinctParks.slice(0,12).map(pid=>{
@@ -411,21 +488,38 @@ function renderService(el){
     return `<span><span class="sw" style="background:${color};"></span>${name}</span>`;
   }).join('');
 
+  const areaStats = computeClusterAreaStats(cl);
+  const allStats = Object.keys(DATA.clusterLabels).sort((a,b)=>Number(a)-Number(b)).map(k=>({k, label:DATA.clusterLabels[k], color:CLUSTER_COLOR[k], ...computeClusterAreaStats(k)}));
+
   el.innerHTML = `
     <h2 class="sectiontitle">Modeled service areas</h2>
-    <p class="sectionsub">For each block group, the park within this cluster predicted to capture the largest Huff share of its trips &mdash; i.e. a Voronoi-like tessellation, but weighted by amenity-driven attractiveness and the cluster's fitted distance decay, not just nearest-park distance.</p>
+    <p class="sectionsub">For each block group, the park within this cluster predicted to capture the largest Huff share of its trips &mdash; i.e. a Voronoi-like tessellation, but weighted by amenity-driven attractiveness and the cluster's fitted distance decay, not just nearest-park distance. Hover any shaded block group or park marker for details.</p>
     <div class="chips" style="margin-bottom:14px;">
       ${Object.entries(DATA.clusterLabels).map(([k,label])=>`<button class="chip" data-svc="${k}" aria-pressed="${String(Number(k)===cl)}">${label}</button>`).join('')}
+    </div>
+    <div class="statrow" style="margin-bottom:14px;">
+      <div class="stattile"><div class="n">${areaStats.overall.toFixed(1)}</div><div class="l">Total sq mi covered &mdash; ${DATA.clusterLabels[cl]}</div></div>
+      <div class="stattile"><div class="n">${areaStats.median.toFixed(2)}</div><div class="l">Median service area per park (sq mi)</div></div>
+      <div class="stattile"><div class="n">${areaStats.mean.toFixed(2)}</div><div class="l">Mean service area per park (sq mi)</div></div>
     </div>
     <div class="card">
       <svg class="svcmap" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">${polys}${markers}</svg>
       <div class="svclegend">${legendItems}${distinctParks.length>12? ` +${distinctParks.length-12} more`:''}</div>
       <p class="note">${distinctParks.length} distinct park${distinctParks.length===1?'':'s'} dominate the 598 block groups' modeled trips in the <b>${DATA.clusterLabels[cl]}</b> cluster. ${cl==='1'||cl===1? 'Regional/destination parks are so attractiveness-dominant and distance-insensitive that just a handful end up as the modeled default for most of the county &mdash; a sign this cluster behaves like true discretionary-destination travel, not neighborhood convenience.':''}</p>
     </div>
+    <div class="card" style="margin-top:16px; overflow-x:auto;">
+      <h3>Service area by park type, all clusters</h3>
+      <table class="topbg">
+        <tr><th>Park type</th><th>Parks w/ territory</th><th>Total sq mi</th><th>Median sq mi / park</th><th>Mean sq mi / park</th></tr>
+        ${allStats.map(s=>`<tr><td><span class="badge" style="background:${s.color}22; color:${s.color};">${s.label}</span></td><td>${s.nParks}</td><td>${s.overall.toFixed(1)}</td><td>${s.median.toFixed(2)}</td><td>${s.mean.toFixed(2)}</td></tr>`).join('')}
+      </table>
+      <p class="note">Service area = combined area (sq mi) of the home block groups the model predicts send their largest modeled share of trips to that park type &mdash; the standard way park service areas are reported, computed here from actual block-group geometry (shoelace formula, equirectangular miles) rather than a fixed radius.</p>
+    </div>
   `;
   el.querySelectorAll('[data-svc]').forEach(btn=>{
     btn.onclick = ()=>{ state.svcCluster = Number(btn.dataset.svc); render(); };
   });
+  wireTooltips(el);
 }
 
 // ---------- Demographic drivers ----------
@@ -496,64 +590,131 @@ function renderFit(el){
 // ---------- Old vs. new classification (beeswarm) ----------
 function renderShift(el){
   const data = DATA.beeswarm;
-  const oldTypes = [...new Set(data.map(d=>d.old_type))].sort((a,b)=>{
-    const order = ['Regional','Community','Neighborhood','Pocket','Linear','Nature/Trail','School Property','Other','Unclassified'];
-    return order.indexOf(a)-order.indexOf(b);
-  });
-  const W=860, H=480, padL=140, padR=20, padT=20, padB=40;
-  const colW = (W-padL-padR)/oldTypes.length;
+  const W=860, H=520, padL=60, padR=20, padT=20, padB=92;
+  const oldOrder = ['Regional','Community','Neighborhood','Pocket','Linear','Nature/Trail','School Property','Other','Unclassified'];
+  const SHIFT_PALETTE = ['#b5572c','#6b8a6f','#3d6b8a','#c9a13b','#8a5a9e','#4a8a7a','#a84a6b','#7a7a4a','#5a5a7a'];
+  const oldColor = {};
+  oldOrder.forEach((t,i)=>{ oldColor[t] = SHIFT_PALETTE[i % SHIFT_PALETTE.length]; });
   const logDev = d=>Math.log10(Math.max(d.devices,1));
   const minY = Math.min(...data.map(logDev)), maxY = Math.max(...data.map(logDev));
   const sy = v => H-padB - (v-minY)/(maxY-minY) * (H-padT-padB);
+  const clusterKeys = Object.keys(DATA.clusterLabels).sort((a,b)=>Number(a)-Number(b));
 
-  // simple beeswarm: bin by y, jitter x within column
-  const byType = {};
-  oldTypes.forEach(t=>byType[t]=[]);
-  data.forEach(d=>byType[d.old_type].push(d));
-
-  let dots = '';
-  oldTypes.forEach((t,ti)=>{
-    const cx0 = padL + ti*colW + colW/2;
-    const items = byType[t].slice().sort((a,b)=>logDev(a)-logDev(b));
-    // bucket by rounded y pixel to jitter collisions
-    const buckets = {};
-    items.forEach(d=>{
-      const y = sy(logDev(d));
-      const key = Math.round(y/6);
-      buckets[key] = buckets[key]||[];
-      const idx = buckets[key].length;
-      buckets[key].push(d);
-      const side = idx % 2 === 0 ? 1 : -1;
-      const offset = side * Math.ceil(idx/2) * 5.5;
-      const cx = Math.max(padL+ti*colW+8, Math.min(padL+(ti+1)*colW-8, cx0+offset));
-      const color = CLUSTER_COLOR[d.new_cluster];
-      dots += `<circle cx="${cx.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="${color}" fill-opacity="0.82" stroke="#ffffff55" stroke-width="0.5"><title>${d.name}: city type "${t}" → ${d.new_cluster_name} (${d.devices} visitors)</title></circle>`;
+  function layoutFor(groupBy){
+    const columns = groupBy==='old'
+      ? [...new Set(data.map(d=>d.old_type))].sort((a,b)=>oldOrder.indexOf(a)-oldOrder.indexOf(b))
+      : clusterKeys;
+    const colLabel = groupBy==='old' ? (c=>c) : (c=>DATA.clusterLabels[c]);
+    const colKey = groupBy==='old' ? (d=>d.old_type) : (d=>String(d.new_cluster));
+    const colW = (W-padL-padR)/columns.length;
+    const byCol = {}; columns.forEach(c=>byCol[c]=[]);
+    data.forEach(d=>{ if(byCol[colKey(d)]) byCol[colKey(d)].push(d); });
+    const pos = {};
+    columns.forEach((c,ci)=>{
+      const cx0 = padL + ci*colW + colW/2;
+      const items = byCol[c].slice().sort((a,b)=>logDev(a)-logDev(b));
+      const buckets = {};
+      items.forEach(d=>{
+        const y = sy(logDev(d));
+        const key = Math.round(y/6);
+        buckets[key] = buckets[key]||[];
+        const idx = buckets[key].length;
+        buckets[key].push(d);
+        const side = idx % 2 === 0 ? 1 : -1;
+        const offset = side * Math.ceil(idx/2) * 5.5;
+        const cx = Math.max(padL+ci*colW+8, Math.min(padL+(ci+1)*colW-8, cx0+offset));
+        const fill = groupBy==='old' ? CLUSTER_COLOR[d.new_cluster] : (oldColor[d.old_type]||'#888');
+        pos[d.park_id] = {cx, cy:y, fill};
+      });
     });
-  });
+    return {columns, colLabel, byCol, colW};
+  }
 
-  const colLabels = oldTypes.map((t,ti)=>{
-    const cx = padL + ti*colW + colW/2;
-    return `<text x="${cx.toFixed(1)}" y="${H-padB+18}" text-anchor="middle" class="axislabel">${t} (${byType[t].length})</text>`;
-  }).join('');
-  const yTicks = [0,1,2,3,4].map(v=>{
-    const val = Math.pow(10, minY + v*(maxY-minY)/4);
-    const y = sy(minY + v*(maxY-minY)/4);
-    return `<text x="${padL-10}" y="${y.toFixed(1)}" text-anchor="end" dominant-baseline="middle" class="axislabel">${Math.round(val).toLocaleString()}</text>
-      <line x1="${padL}" x2="${W-padR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`;
-  }).join('');
+  function drawAxisAndLabels(layout){
+    const colLabels = layout.columns.map((c,ci)=>{
+      const cx = padL + ci*layout.colW + layout.colW/2;
+      const y = H-padB+14;
+      const label = `${layout.colLabel(c)} (${layout.byCol[c].length})`;
+      return `<text x="${cx.toFixed(1)}" y="${y}" text-anchor="end" class="axislabel collabel" transform="rotate(-32 ${cx.toFixed(1)} ${y})">${label}</text>`;
+    }).join('');
+    const yTicks = [0,1,2,3,4].map(v=>{
+      const val = Math.pow(10, minY + v*(maxY-minY)/4);
+      const y = sy(minY + v*(maxY-minY)/4);
+      return `<text x="${padL-10}" y="${y.toFixed(1)}" text-anchor="end" dominant-baseline="middle" class="axislabel">${Math.round(val).toLocaleString()}</text>
+        <line x1="${padL}" x2="${W-padR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`;
+    }).join('');
+    document.getElementById('shiftColLabels').innerHTML = colLabels;
+    document.getElementById('shiftYTicks').innerHTML = yTicks;
+  }
+
+  function applyLayout(groupBy){
+    const layout = layoutFor(groupBy);
+    drawAxisAndLabels(layout);
+    applyPositions(groupBy, layout);
+  }
+
+  function applyPositions(groupBy, layout){
+    const columns = layout.columns, colW = layout.colW, byCol = layout.byCol;
+    const g = document.getElementById('shiftDots');
+    const pos = {};
+    columns.forEach((c,ci)=>{
+      const cx0 = padL + ci*colW + colW/2;
+      const items = byCol[c].slice().sort((a,b)=>logDev(a)-logDev(b));
+      const buckets = {};
+      items.forEach(d=>{
+        const y = sy(logDev(d));
+        const key = Math.round(y/6);
+        buckets[key] = buckets[key]||[];
+        const idx = buckets[key].length;
+        buckets[key].push(d);
+        const side = idx % 2 === 0 ? 1 : -1;
+        const offset = side * Math.ceil(idx/2) * 5.5;
+        const cx = Math.max(padL+ci*colW+8, Math.min(padL+(ci+1)*colW-8, cx0+offset));
+        const fill = groupBy==='old' ? CLUSTER_COLOR[d.new_cluster] : (oldColor[d.old_type]||'#888');
+        pos[d.park_id] = {cx, cy:y, fill};
+      });
+    });
+    data.forEach(d=>{
+      const p = pos[d.park_id];
+      if(!p) return;
+      let c = g.querySelector(`circle[data-park-id="${d.park_id}"]`);
+      if(!c){
+        c = document.createElementNS('http://www.w3.org/2000/svg','circle');
+        c.setAttribute('data-park-id', d.park_id);
+        c.setAttribute('r', 4);
+        c.setAttribute('fill-opacity', 0.82);
+        c.setAttribute('stroke', '#ffffff55');
+        c.setAttribute('stroke-width', 0.5);
+        c.setAttribute('cx', p.cx.toFixed(1));
+        c.setAttribute('cy', p.cy.toFixed(1));
+        c.setAttribute('data-tip', escAttr(`<b>${d.name}</b><br>Administrative type: ${d.old_type}<br>Behavioral cluster: ${d.new_cluster_name}<br>${d.devices.toLocaleString()} unique visitors`));
+        g.appendChild(c);
+      }
+      c.setAttribute('cx', p.cx.toFixed(1));
+      c.setAttribute('cy', p.cy.toFixed(1));
+      c.setAttribute('fill', p.fill);
+    });
+    wireTooltips(g);
+  }
 
   const legend = Object.entries(DATA.clusterLabels).map(([k,l])=>`<span><span class="sw" style="background:${CLUSTER_COLOR[k]};"></span>${l}</span>`).join('');
+  const oldLegend = oldOrder.filter(t=>oldColor[t]).map(t=>`<span><span class="sw" style="background:${oldColor[t]};"></span>${t}</span>`).join('');
 
   el.innerHTML = `
     <h2 class="sectiontitle">How the behavioral typology reshuffles the city's park types</h2>
-    <p class="sectionsub">Each dot is one park, positioned by the city's existing acreage-based classification (x-axis) and its observed unique-visitor count (y-axis, log scale), colored by which of the 4 behavior-based clusters it actually fell into.</p>
+    <p class="sectionsub">Each dot is one park, positioned by <b id="shiftAxisDesc">the city's existing acreage-based classification</b> and its observed unique-visitor count (y-axis, log scale). Toggle below to group and color by the other typology instead &mdash; the dots re-cluster in place.</p>
+    <div class="togglebar">
+      <span style="font-size:0.8rem; color:var(--ink-soft);">Group columns by:</span>
+      <button class="chip" data-groupby="old" aria-pressed="true">Old (administrative) type</button>
+      <button class="chip" data-groupby="new" aria-pressed="false">New (behavioral) cluster</button>
+    </div>
     <div class="card">
       <svg class="beeswarm" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-        ${yTicks}
-        ${dots}
-        ${colLabels}
+        <g id="shiftYTicks"></g>
+        <g id="shiftDots"></g>
+        <g id="shiftColLabels"></g>
       </svg>
-      <div class="svclegend">${legend}</div>
+      <div class="svclegend" id="shiftLegend">${legend}</div>
     </div>
     <div class="card" style="margin-top:16px;">
       <h3>What it shows</h3>
@@ -562,6 +723,18 @@ function renderShift(el){
       <p class="sectionsub" style="margin-bottom:0;">Of 120 "Neighborhood"-labeled parks, 53 (44%) actually draw visitation patterns closer to Community/Multi-use parks &mdash; wider catchments and higher visitor counts than the acreage label would suggest. This is the core evidence for your hypothesis: acreage doesn't track how a park actually functions for residents.</p>
     </div>
   `;
+  applyLayout(state.shiftGroupBy);
+  el.querySelectorAll('[data-groupby]').forEach(btn=>{
+    btn.onclick = ()=>{
+      state.shiftGroupBy = btn.dataset.groupby;
+      el.querySelectorAll('[data-groupby]').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.groupby===state.shiftGroupBy)));
+      document.getElementById('shiftAxisDesc').textContent = state.shiftGroupBy==='old'
+        ? "the city's existing acreage-based classification"
+        : 'the new behavior-based cluster it fell into';
+      document.getElementById('shiftLegend').innerHTML = state.shiftGroupBy==='old' ? legend : oldLegend;
+      applyLayout(state.shiftGroupBy);
+    };
+  });
 }
 
 // ---------- Pocket Parks batch (added 2026-12-18) ----------
@@ -629,6 +802,7 @@ function haversineMi(lat1,lon1,lat2,lon2){
   return 2*R*Math.asin(Math.sqrt(Math.min(1,a)));
 }
 function renderAerialMap(park){
+  const SHARE_MAX = Math.max(...park.catchment.map(c=>c.s), 0.001);
   const mapEl = document.getElementById('aerialMap');
   if(!mapEl || typeof L==='undefined') return;
   if(_aerialMap){ _aerialMap.remove(); _aerialMap = null; }
@@ -637,13 +811,25 @@ function renderAerialMap(park){
     attribution: 'Esri, Maxar, Earthstar Geographics',
     maxZoom: 19
   }).addTo(_aerialMap);
+  const bounds = [[park.lat, park.lon]];
+  (park.catchment||[]).forEach(c=>{
+    const b = DATA.bg[c.g];
+    if(!b || !b.shape) return;
+    const latlngs = b.shape.map(pt=>[pt[1], pt[0]]);
+    const t = Math.min(1, c.s/SHARE_MAX);
+    L.polygon(latlngs, {
+      color: '#b5572c', weight: 1, opacity: 0.55,
+      fillColor: '#b5572c', fillOpacity: 0.1 + 0.55*t
+    }).addTo(_aerialMap)
+      .bindTooltip(`<b>${c.g}</b><br>${(c.s*100).toFixed(1)}% modeled share<br>${c.d} mi from park`, {sticky:true, className:'catch-tip'});
+    bounds.push([b.lat, b.lon]);
+  });
   const nearby = DATA.parks
     .filter(p=>p.id!==park.id)
     .map(p=>({p, d: haversineMi(park.lat,park.lon,p.lat,p.lon)}))
     .sort((a,b)=>a.d-b.d)
     .slice(0,14)
     .map(x=>x.p);
-  const bounds = [[park.lat, park.lon]];
   const selIcon = L.divIcon({className:'aerial-pin aerial-pin-selected', html:'&#9679;', iconSize:[20,20]});
   const otherIcon = L.divIcon({className:'aerial-pin', html:'&#9679;', iconSize:[14,14]});
   L.marker([park.lat, park.lon], {icon:selIcon})
@@ -696,39 +882,33 @@ function render(){
     </div>
     <div class="metarow">${park.district?('District '+park.district+' &middot; '):''}${park.plan_area||''} &middot; ${fmt(park.acres,1)} acres &middot; ${fmt(park.devices)} unique visitors observed</div>
     <div class="card" style="margin-bottom:16px;">
-      <h3>Aerial view &mdash; click a label to navigate to that park</h3>
-      <div id="aerialMap" style="width:100%; height:360px; border-radius:8px;"></div>
-      <p class="note">Satellite imagery (Esri World Imagery) centered on ${park.name}, with its 14 nearest parks labeled. Click any labeled pin to open that park's profile.</p>
+      <h3>Aerial view &amp; modeled catchment</h3>
+      <div id="aerialMap" style="width:100%; height:440px; border-radius:8px;"></div>
+      <div class="legend"><span class="sw"></span> darker/more opaque shading = higher modeled share of trips sent to ${park.name}</div>
+      <p class="note">Satellite imagery (Esri World Imagery) with ${park.name}'s modeled catchment overlaid as shaded neighborhoods &mdash; the home block groups the model predicts send trips here, shaded by modeled Huff share. The 14 nearest other parks are labeled; click any label to jump to that park's profile. Hover a shaded neighborhood for its share and distance. Shares computed within the ${DATA.clusterLabels[park.cluster]} choice set (&alpha;=${fit.alpha}, &beta;=${fit.beta}, fit R&sup2;=${fit.r2}), i.e. this park competing against other parks of the same type for each home block group's trips.</p>
+      <table class="topbg">
+        <tr><th>Block group</th><th>Share</th><th>Distance</th></tr>
+        ${topBg.map(c=>`<tr><td>${c.g}</td><td>${(c.s*100).toFixed(1)}%</td><td>${c.d} mi</td></tr>`).join('')}
+      </table>
     </div>
-    <div class="grid2">
-      <div class="card">
-        <h3>Modeled catchment (Huff shares across top block groups)</h3>
-        ${drawCatchmentMap(park)}
-        <div class="legend"><span class="sw"></span> lower &rarr; higher predicted share of trips captured from that block group</div>
-        <p class="note">Shares computed within the ${DATA.clusterLabels[park.cluster]} choice set (&alpha;=${fit.alpha}, &beta;=${fit.beta}, fit R&sup2;=${fit.r2}), i.e. this park competing against other parks of the same type for each home block group's trips.</p>
-        <table class="topbg">
-          <tr><th>Block group</th><th>Share</th><th>Distance</th></tr>
-          ${topBg.map(c=>`<tr><td>${c.g}</td><td>${(c.s*100).toFixed(1)}%</td><td>${c.d} mi</td></tr>`).join('')}
-        </table>
+    <div class="card">
+      <h3>Catchment demographic profile</h3>
+      <div class="iconrow">
+        <div class="iconstat"><div class="ic">${icon('people')}</div><div class="txt"><span class="label">Share-weighted population reach</span><span class="val">${fmt(demo.pop)}</span></div></div>
+        <div class="iconstat"><div class="ic">${icon('cash')}</div><div class="txt"><span class="label">Median household income</span><span class="val">${money(demo.inc)}</span></div></div>
+        <div class="iconstat"><div class="ic">${icon('age')}</div><div class="txt"><span class="label">Median age</span><span class="val">${demo.age? demo.age.toFixed(1) : '—'}</span></div></div>
+        <div class="iconstat"><div class="ic">${icon('map')}</div><div class="txt"><span class="label">Block groups in modeled catchment</span><span class="val">${park.catchment.length}</span></div></div>
       </div>
-      <div class="card">
-        <h3>Catchment demographic profile</h3>
-        <div class="iconrow">
-          <div class="iconstat"><div class="ic">${icon('people')}</div><div class="txt"><span class="label">Share-weighted population reach</span><span class="val">${fmt(demo.pop)}</span></div></div>
-          <div class="iconstat"><div class="ic">${icon('cash')}</div><div class="txt"><span class="label">Median household income</span><span class="val">${money(demo.inc)}</span></div></div>
-          <div class="iconstat"><div class="ic">${icon('age')}</div><div class="txt"><span class="label">Median age</span><span class="val">${demo.age? demo.age.toFixed(1) : '—'}</span></div></div>
-          <div class="iconstat"><div class="ic">${icon('map')}</div><div class="txt"><span class="label">Block groups in modeled catchment</span><span class="val">${park.catchment.length}</span></div></div>
-        </div>
-        <div class="pillrow">
-          <span class="pill">Hispanic ${demo.hispPct? demo.hispPct.toFixed(0)+'%':'—'}</span>
-          <span class="pill">White (non-Hisp.) ${demo.whitePct? demo.whitePct.toFixed(0)+'%':'—'}</span>
-          <span class="pill">Black (non-Hisp.) ${demo.blackPct? demo.blackPct.toFixed(0)+'%':'—'}</span>
-        </div>
-        <p class="note">Weighted by each block group's modeled Huff share of this park's trips &mdash; i.e. a block group that's predicted to send more of its visits here counts more toward this profile.</p>
+      <div class="pillrow">
+        <span class="pill">Hispanic ${demo.hispPct? demo.hispPct.toFixed(0)+'%':'—'}</span>
+        <span class="pill">White (non-Hisp.) ${demo.whitePct? demo.whitePct.toFixed(0)+'%':'—'}</span>
+        <span class="pill">Black (non-Hisp.) ${demo.blackPct? demo.blackPct.toFixed(0)+'%':'—'}</span>
       </div>
+      <p class="note">Weighted by each block group's modeled Huff share of this park's trips &mdash; i.e. a block group that's predicted to send more of its visits here counts more toward this profile.</p>
     </div>
   `;
   renderAerialMap(park);
+  wireTooltips(document.getElementById('detail'));
 }
 
 document.getElementById('search').addEventListener('input', e=>{ state.query = e.target.value; render(); });
