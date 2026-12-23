@@ -515,7 +515,7 @@ function renderService(el){
     </div>
     ${isolatePark? `<div class="svc-isolate-banner"><span><b>Isolated: ${isolatePark.name}</b> &mdash; ${isoStats.nBg} block group${isoStats.nBg===1?'':'s'}, ${isoStats.area.toFixed(2)} sq mi, avg modeled share ${(isoStats.meanShare*100).toFixed(1)}%</span><button id="svcClearIsolate">Clear</button></div>` : ''}
     <div class="card">
-      <div id="svcMap" style="width:100%; max-width:720px; aspect-ratio:8/9; border-radius:8px; margin:0 auto;"></div>
+      <div id="svcMap" style="width:100%; aspect-ratio:8/9; border-radius:8px;"></div>
       <div class="svclegend" id="svcLegend">${legendItems}${distinctParks.length>16? ` +${distinctParks.length-16} more`:''}</div>
       <p class="note">${distinctParks.length} of ${parksInCluster.length} park${parksInCluster.length===1?'':'s'} in the <b>${DATA.clusterLabels[cl]}</b> cluster win at least one block group's modeled trips (${parksInCluster.length-distinctParks.length} never do, usually out-competed by a bigger or closer park of the same type). ${cl==='1'||cl===1? 'Regional/destination parks are so attractiveness-dominant and distance-insensitive that just a handful end up as the modeled default for most of the county &mdash; a sign this cluster behaves like true discretionary-destination travel, not neighborhood convenience.':''}</p>
     </div>
