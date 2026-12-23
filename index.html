@@ -117,6 +117,7 @@ svg.catchmap{width:100%; height:420px; display:block;}
 .pillrow{display:flex; gap:8px; margin-top:4px; flex-wrap:wrap;}
 .pill{font-size:0.72rem; padding:3px 9px; border-radius:999px; background:var(--bg); border:1px solid var(--line); color:var(--ink-soft);}
 .legend{display:flex; align-items:center; gap:6px; font-size:0.72rem; color:var(--ink-soft); margin-top:8px;}
+.heatbar{display:inline-block; width:160px; height:10px; border-radius:3px; background:linear-gradient(to right, rgb(49,84,150), rgb(116,173,209), rgb(255,237,160), rgb(252,141,89), rgb(178,24,43)); vertical-align:middle;}
 .legend .sw{width:28px; height:8px; border-radius:4px; background:linear-gradient(90deg, var(--accent-soft), var(--accent));}
 table.topbg{width:100%; border-collapse:collapse; font-size:0.78rem; margin-top:6px;}
 table.topbg th, table.topbg td{text-align:left; padding:5px 6px; border-bottom:1px solid var(--line);}
@@ -537,7 +538,7 @@ function renderService(el){
   const mapEl = document.getElementById('svcMap');
   if(mapEl && typeof L!=='undefined'){
     if(_svcMap){ _svcMap.remove(); _svcMap = null; }
-    _svcMap = L.map('svcMap', {maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6});
+    _svcMap = L.map('svcMap', {maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6, zoomSnap:0.1, zoomDelta:0.5});
     L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution:'Esri, Maxar, Earthstar Geographics'}).addTo(_svcMap);
     geoids.forEach(g=>{
       const b = DATA.bg[g]; if(!b || !b.shape) return;
@@ -569,7 +570,9 @@ function renderService(el){
         marker.on('click', ()=>{ state.svcIsolateId = (state.svcIsolateId===p.id)? null : p.id; render(); });
       }
     });
+    _svcMap.invalidateSize();
     _svcMap.fitBounds(AERIAL_BOUNDS, {padding:[10,10]});
+    setTimeout(()=>{ if(_svcMap){ _svcMap.invalidateSize(); _svcMap.fitBounds(AERIAL_BOUNDS, {padding:[10,10]}); } }, 60);
   }
 }
 
@@ -585,7 +588,12 @@ function renderDemo(el){
       const pct = Math.min(48, Math.abs(v)/maxAbs*48);
       const pos = v>=0;
       const color = CLUSTER_COLOR[cl];
-      const tip = `<b>${keyLabels[k]}</b> &rarr; ${dd.cluster_names[cl]}<br>Standardized coefficient: ${v>=0?'+':''}${v.toFixed(3)}<br>${pos? 'Block groups higher on this trait send a larger share of their trips to this park type.' : 'Block groups higher on this trait send a smaller share of their trips to this park type.'}<br>0 = no relationship; units are standard deviations, comparable across rows.`;
+      const relFrac = Math.abs(v)/maxAbs;
+      const strength = relFrac>0.7? "one of the strongest relationships among these traits for this park type" : relFrac>0.4? "a moderate relationship" : relFrac>0.15? "a modest relationship" : "very little relationship &mdash; essentially no meaningful connection";
+      const direction = pos
+        ? `A block group with a higher ${keyLabels[k].toLowerCase()} sends a <b>larger</b> share of its trips to ${dd.cluster_names[cl]}.`
+        : `A block group with a higher ${keyLabels[k].toLowerCase()} sends a <b>smaller</b> share of its trips to ${dd.cluster_names[cl]}.`;
+      const tip = `<b>${keyLabels[k]}</b> and ${dd.cluster_names[cl]}<br>${direction}<br>At this coefficient size (${v>=0?'+':''}${v.toFixed(3)}), that's ${strength}.`;
       return `<div class="driverbar" data-tip="${tip.replace(/"/g,'&quot;')}">
         <span class="k">${keyLabels[k]}</span>
         <span class="track"><span class="zero"></span><span class="fill" style="background:${color}; ${pos?`left:50%;width:${pct}%;`:`right:50%;width:${pct}%;`}"></span></span>
@@ -800,7 +808,12 @@ function renderPocket(el){
       const c = result.coefs[k]; const pct = Math.min(48, Math.abs(c.coef)/maxAbs*48); const pos = c.coef>=0;
       const sig = c.p<0.01?'***':(c.p<0.05?'**':(c.p<0.1?'*':''));
       const sigText = c.p<0.01? 'highly significant (p<0.01)' : (c.p<0.05? 'significant (p<0.05)' : (c.p<0.1? 'weakly significant (p<0.1)' : 'not statistically distinguishable from zero'));
-      const tip = `<b>${reg.key_labels[k]}</b> &rarr; ${typeName} Parks draw distance<br>Standardized coefficient: ${c.coef>=0?'+':''}${c.coef.toFixed(2)} (${sigText})<br>${pos? 'Neighborhoods higher on this trait travel farther to reach this park type.' : 'Neighborhoods higher on this trait travel a shorter distance to reach this park type.'}`;
+      const relFrac = Math.abs(c.coef)/maxAbs;
+      const strength = relFrac>0.7? "one of the strongest relationships among these traits" : relFrac>0.4? "a moderate relationship" : relFrac>0.15? "a modest relationship" : "very little relationship &mdash; essentially no meaningful connection";
+      const direction = pos
+        ? `A neighborhood with a higher ${reg.key_labels[k].toLowerCase()} travels, on average, <b>farther</b> to reach a ${typeName} Park.`
+        : `A neighborhood with a higher ${reg.key_labels[k].toLowerCase()} travels, on average, a <b>shorter distance</b> to reach a ${typeName} Park.`;
+      const tip = `<b>${reg.key_labels[k]}</b> and ${typeName} Parks draw distance<br>${direction}<br>At this coefficient size (${c.coef>=0?'+':''}${c.coef.toFixed(2)}${sig}), that's ${strength} &mdash; ${sigText}.`;
       return `<div class="driverbar" data-tip="${tip.replace(/"/g,'&quot;')}"><span class="k">${reg.key_labels[k]}</span>
         <span class="track"><span class="zero"></span><span class="fill" style="background:${pos?'#b5572c':'#6b8a6f'}; ${pos?`left:50%;width:${pct}%;`:`right:50%;width:${pct}%;`}"></span></span>
         <span class="vv">${c.coef>=0?'+':''}${c.coef.toFixed(2)}${sig}</span></div>`;
@@ -851,6 +864,18 @@ function renderPocket(el){
 }
 
 let _aerialMap = null;
+function heatColor(t){
+  const stops = [[0,49,84,150],[0.35,116,173,209],[0.55,255,237,160],[0.75,252,141,89],[1,178,24,43]];
+  t = Math.max(0, Math.min(1, t));
+  for(let i=0;i<stops.length-1;i++){
+    const [t0,r0,g0,b0] = stops[i], [t1,r1,g1,b1] = stops[i+1];
+    if(t>=t0 && t<=t1){
+      const f = (t-t0)/(t1-t0);
+      return `rgb(${Math.round(r0+(r1-r0)*f)},${Math.round(g0+(g1-g0)*f)},${Math.round(b0+(b1-b0)*f)})`;
+    }
+  }
+  return 'rgb(178,24,43)';
+}
 function haversineMi(lat1,lon1,lat2,lon2){
   const R=3958.8, toRad=d=>d*Math.PI/180;
   const dLat=toRad(lat2-lat1), dLon=toRad(lon2-lon1);
@@ -862,7 +887,7 @@ function renderAerialMap(park){
   const mapEl = document.getElementById('aerialMap');
   if(!mapEl || typeof L==='undefined') return;
   if(_aerialMap){ _aerialMap.remove(); _aerialMap = null; }
-  _aerialMap = L.map('aerialMap', {scrollWheelZoom:false, maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6});
+  _aerialMap = L.map('aerialMap', {scrollWheelZoom:false, maxBounds: AERIAL_BOUNDS, maxBoundsViscosity:0.6, zoomSnap:0.1, zoomDelta:0.5});
   L.imageOverlay(AERIAL_IMG, AERIAL_BOUNDS, {attribution: 'Esri, Maxar, Earthstar Geographics'}).addTo(_aerialMap);
   _aerialMap.setMaxZoom(18);
   const bounds = [[park.lat, park.lon]];
@@ -871,9 +896,10 @@ function renderAerialMap(park){
     if(!b || !b.shape) return;
     const latlngs = b.shape.map(pt=>[pt[1], pt[0]]);
     const t = Math.min(1, c.s/SHARE_MAX);
+    const col = heatColor(t);
     L.polygon(latlngs, {
-      color: '#b5572c', weight: 1, opacity: 0.55,
-      fillColor: '#b5572c', fillOpacity: 0.1 + 0.55*t
+      color: col, weight: 1, opacity: 0.75,
+      fillColor: col, fillOpacity: 0.25 + 0.45*t
     }).addTo(_aerialMap)
       .bindTooltip(`<b>${c.g}</b><br>${(c.s*100).toFixed(1)}% modeled share<br>${c.d} mi from park`, {sticky:true, className:'catch-tip'});
     bounds.push([b.lat, b.lon]);
@@ -897,6 +923,7 @@ function renderAerialMap(park){
       .on('click', ()=>{ state.selectedId = p.id; render(); });
   });
   _aerialMap.fitBounds(bounds, {padding:[30,30], maxZoom:16});
+  setTimeout(()=>{ if(_aerialMap){ _aerialMap.invalidateSize(); _aerialMap.fitBounds(bounds, {padding:[30,30], maxZoom:16}); } }, 60);
 }
 
 function render(){
@@ -938,7 +965,7 @@ function render(){
     <div class="card" style="margin-bottom:16px;">
       <h3>Aerial view &amp; modeled catchment</h3>
       <div id="aerialMap" style="width:100%; height:440px; border-radius:8px;"></div>
-      <div class="legend"><span class="sw"></span> darker/more opaque shading = higher modeled share of trips sent to ${park.name}</div>
+      <div class="legend"><span class="heatbar"></span> cooler (blue) = lower modeled share &nbsp;&rarr;&nbsp; hotter (red) = higher modeled share of trips sent to ${park.name}</div>
       <p class="note">Satellite imagery (Esri World Imagery) with ${park.name}'s modeled catchment overlaid as shaded neighborhoods &mdash; the home block groups the model predicts send trips here, shaded by modeled Huff share. The 14 nearest other parks are labeled; click any label to jump to that park's profile. Hover a shaded neighborhood for its share and distance. Shares computed within the ${DATA.clusterLabels[park.cluster]} choice set (&alpha;=${fit.alpha}, &beta;=${fit.beta}, fit R&sup2;=${fit.r2}), i.e. this park competing against other parks of the same type for each home block group's trips.</p>
       <table class="topbg">
         <tr><th>Block group</th><th>Share</th><th>Distance</th></tr>
